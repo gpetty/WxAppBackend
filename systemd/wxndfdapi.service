@@ -13,6 +13,7 @@ After=network.target
 User=gpetty
 WorkingDirectory=/home/gpetty/WxApp
 Environment=NDFD_DATA_DIR=/12TB2/NDFD
+Environment=ROOT_PATH=/wxndfd
 ExecStart=/home/gpetty/WxApp/.venv/bin/gunicorn backend.app.ndfd_main:app \
     -k uvicorn.workers.UvicornWorker \
     -w 1 \

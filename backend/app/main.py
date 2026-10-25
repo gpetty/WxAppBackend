@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,6 +118,9 @@ app = FastAPI(
     ),
     version="0.2.0",
     lifespan=lifespan,
+    # URL prefix Caddy serves this app under (e.g. /wxapp); makes /docs request
+    # <prefix>/openapi.json instead of /openapi.json. Unset when run locally.
+    root_path=os.environ.get("ROOT_PATH", ""),
 )
 
 # CORS — allow all origins during prototype; restrict in production
