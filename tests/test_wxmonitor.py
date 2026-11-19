@@ -141,3 +141,8 @@ def test_null_runtime_is_reported_not_crash():
     # blend /status returns gfs_runtime: null until the GFS store has a run
     msg = wxmonitor.check_freshness({"gfs_runtime": None}, "gfs_runtime", 14.0, NOW)
     assert msg is not None and "runtime" in msg
+
+
+def test_gfs_max_age_allows_cycle_spacing_lag_and_timer():
+    # 6 h between cycles + ~5 h posting lag + 3 h timer granularity + slack
+    assert wxmonitor.SERVICE_CONFIGS["gfs"]["max_age_h"] >= 18

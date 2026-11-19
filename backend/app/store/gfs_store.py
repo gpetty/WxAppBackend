@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -43,19 +44,7 @@ class GFSPoint:
         t = np.array([pd.Timestamp(v).value for v in self.valid_times], dtype=np.float64)
         idx = index.tz_convert("UTC") if index.tz is not None else index
         x = idx.as_unit("ns").asi8.astype(np.float64)   # unit-safe across pandas versions
-        p = self.pressure_hpa.astype(np.float64)
-        out = np.full(len(x), np.nan)
-        for k, xv in enumerate(x):
-            if xv < t[0] or xv > t[-1]:
-                continue
-            hi = int(np.searchsorted(t, xv))
-            if t[hi] == xv:
-                out[k] = p[hi]
-                continue
-            lo = hi - 1
-            w = (xv - t[lo]) / (t[hi] - t[lo])
-            out[k] = p[lo] + w * (p[hi] - p[lo])      # NaN propagates
-        return out
+        return np.interp(x, t, self.pressure_hpa.astype(np.float64), left=np.nan, right=np.nan)
 
 
 class GFSStore:
@@ -68,6 +57,9 @@ class GFSStore:
         self._lon = np.load(store_dir / "lon.npy")
         self._mmaps: dict[tuple[int, int], Optional[np.ndarray]] = {}
         self._terrain: Optional[np.ndarray] = None
+        # reload() runs in the API threadpool alongside get_point(); this lock keeps
+        # the run record, mmap cache and terrain consistent within one query.
+        self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ setup
     @classmethod
@@ -91,25 +83,29 @@ class GFSStore:
 
     def reload(self) -> bool:
         new = RingState.load(self._dir)
-        if new.updated == self._state.updated:
-            return False
-        changed = {r.slot for r in new.runs
-                   if (o := self._state.run_by_slot(r.slot)) is None or o.cycle_tag != r.cycle_tag}
-        for k in [k for k in self._mmaps if k[0] in changed]:
-            del self._mmaps[k]
-        self._state = new
-        self._terrain = None
+        with self._lock:
+            if new.updated == self._state.updated:
+                return False
+            changed = {r.slot for r in new.runs
+                       if (o := self._state.run_by_slot(r.slot)) is None or o.cycle_tag != r.cycle_tag}
+            for k in [k for k in self._mmaps if k[0] in changed]:
+                del self._mmaps[k]
+            self._state = new
+            self._terrain = None
         log.info(f"GFSStore reloaded — {len(new.runs)} runs, {len(changed)} slot(s) refreshed")
         return True
 
     # ------------------------------------------------------------------ write
-    def begin_run(self) -> int:
+    def begin_run(self, cycle_tag: Optional[str] = None) -> int:
         """
-        Reserve a slot. If it holds an older run, unpublish that run first, so a
-        failed ingest can't leave a half-overwritten slot labelled as the old cycle.
+        Reserve a slot. Re-ingesting a tag already in the ring (--force) reuses that
+        tag's slot, so no duplicate record is created and no other cycle is evicted.
+        If the slot holds a run, unpublish it first, so a failed ingest can't leave a
+        half-overwritten slot labelled as the old cycle.
         """
         state = RingState.load(self._dir)
-        slot = state.next_slot(self.meta["n_runs"])
+        existing = state.run_by_tag(cycle_tag) if cycle_tag else None
+        slot = existing.slot if existing else state.next_slot(self.meta["n_runs"])
         if state.run_by_slot(slot) is not None:
             state.runs = [r for r in state.runs if r.slot != slot]
             state.save(self._dir)
@@ -136,6 +132,7 @@ class GFSStore:
     def commit_run(self, slot: int, cycle_tag: str, cycle_time: str,
                    valid_times: list[str]) -> None:
         state = RingState.load(self._dir)
+        state.runs = [r for r in state.runs if r.cycle_tag != cycle_tag]   # never duplicate a tag
         state.add_run(RunRecord(slot=slot, cycle_tag=cycle_tag, cycle_time=cycle_time,
                                 n_fxx=len(valid_times), valid_times=valid_times),
                       self.meta["n_runs"])
@@ -170,10 +167,12 @@ class GFSStore:
     # ------------------------------------------------------------------ query
     def _slab(self, slot: int, k: int) -> Optional[np.ndarray]:
         key = (slot, k)
-        if key not in self._mmaps:
-            p = slab_path(self._dir, slot, k)
-            self._mmaps[key] = np.load(p, mmap_mode="r") if p.exists() else None
-        return self._mmaps[key]
+        if key in self._mmaps:
+            return self._mmaps[key]
+        p = slab_path(self._dir, slot, k)
+        mm = np.load(p, mmap_mode="r") if p.exists() else None
+        self._mmaps[key] = mm
+        return mm
 
     def _terrain_arr(self) -> np.ndarray:
         if self._terrain is None:
@@ -181,6 +180,10 @@ class GFSStore:
         return self._terrain
 
     def get_point(self, lat: float, lon: float, cycle_tag: Optional[str] = None) -> GFSPoint:
+        with self._lock:
+            return self._get_point_locked(lat, lon, cycle_tag)
+
+    def _get_point_locked(self, lat: float, lon: float, cycle_tag: Optional[str]) -> GFSPoint:
         lon360 = lon + 360.0 if lon < 0 else lon
         la, lo = self._lat, self._lon
         if not (la[0] <= lat <= la[-1] and lo[0] <= lon360 <= lo[-1]):

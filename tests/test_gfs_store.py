@@ -114,3 +114,45 @@ def test_reused_slot_is_unpublished_before_overwrite(tmp_path):
     s.write_slab(slot, 0, field() + 50)
     other = GFSStore.open(tmp_path)
     assert other.available_runs == []
+
+
+def test_force_reingest_same_tag_reuses_its_slot(tmp_path):
+    s = GFSStore.init(tmp_path, LAT, LON, n_runs=3, n_fxx=3)
+    s.write_terrain(np.zeros((5, 6), np.float32))
+    commit(s, "20260101_00", "2026-01-01T00:00:00Z")
+    commit(s, "20260101_06", "2026-01-01T06:00:00Z")
+    slot = s.begin_run("20260101_00")
+    for k in range(3):
+        s.write_slab(slot, k, field())
+    s.commit_run(slot, "20260101_00", "2026-01-01T00:00:00Z", vt("2026-01-01T00:00:00Z"))
+    tags = [r["cycle_tag"] for r in GFSStore.open(tmp_path).available_runs]
+    assert sorted(tags) == ["20260101_00", "20260101_06"]
+
+
+def test_concurrent_reload_and_get_point_never_fail(tmp_path):
+    import threading
+    s = GFSStore.init(tmp_path, LAT, LON, n_runs=2, n_fxx=3)
+    s.write_terrain(np.zeros((5, 6), np.float32))
+    commit(s, "20260101_00", "2026-01-01T00:00:00Z")
+    api = GFSStore.open(tmp_path)
+    errors, stop = [], threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            try:
+                p = api.get_point(41.0, 271.0)
+                assert np.isfinite(p.pressure_hpa).all()
+            except Exception as exc:        # noqa: BLE001
+                errors.append(exc)
+
+    threads = [threading.Thread(target=reader) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for h in range(6, 6 + 6 * 10, 6):
+        ts = pd.Timestamp("2026-01-01T00:00Z") + pd.Timedelta(hours=h)
+        commit(s, ts.strftime("%Y%m%d_%H"), ts.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        api.reload()
+    stop.set()
+    for t in threads:
+        t.join()
+    assert errors == []

@@ -232,7 +232,10 @@ def admin_reload(request: Request, background_tasks: BackgroundTasks):
             _open_gfs(request.app)
             gfs_changed = state.gfs_store is not None
     else:
-        gfs_changed = state.gfs_store.reload()
+        try:
+            gfs_changed = state.gfs_store.reload()
+        except Exception as exc:  # noqa: BLE001 — optional source must not break NBM/NDFD reload
+            log.warning(f"GFS store reload failed: {exc}")
 
     state.last_loaded = datetime.now(tz=timezone.utc)
     log.info(f"Blend reload — NBM changed: {nbm_changed}, NDFD changed: {ndfd_changed}, "

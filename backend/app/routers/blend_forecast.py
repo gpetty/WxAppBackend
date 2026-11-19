@@ -116,25 +116,19 @@ BLEND_RULES: dict[str, dict] = {
     "snowfall":             {"strategy": "ndfd_only",       "ndfd_var": "snowfall",                                              "ndfd_h": 72},
     # Derived — computed from lat/lon/time; no store needed
     "sun_elevation":        {"strategy": "derived"},
-    # GFS pressure source (raw fields) and quantities derived from it
-    "surface_pressure":     {"strategy": "gfs"},
-    "model_terrain_height": {"strategy": "gfs"},
-    "station_pressure":     {"strategy": "gfs_derived"},
-    "density_altitude":     {"strategy": "gfs_derived"},
-}
-
-# Catalog / response metadata for the GFS-backed variables.
-GFS_VARIABLE_INFO: dict[str, dict] = {
-    "surface_pressure":     {"units": "hPa", "response_key": "surface_pressure_hPa",
+    # GFS pressure source (raw fields) and quantities derived from it.
+    # Rules may carry their own units / response_key / decimals / source /
+    # description; generic lookups below prefer these over the registries.
+    "surface_pressure":     {"strategy": "gfs", "units": "hPa", "response_key": "surface_pressure_hPa",
                              "decimals": 1, "source": "gfs",
                              "description": "GFS surface pressure at GFS model terrain height"},
-    "model_terrain_height": {"units": "m",   "response_key": "model_terrain_height_m",
+    "model_terrain_height": {"strategy": "gfs", "units": "m", "response_key": "model_terrain_height_m",
                              "decimals": 0, "source": "gfs",
                              "description": "GFS model terrain height at the point (constant in time)"},
-    "station_pressure":     {"units": "hPa", "response_key": "station_pressure_hPa",
+    "station_pressure":     {"strategy": "gfs_derived", "units": "hPa", "response_key": "station_pressure_hPa",
                              "decimals": 1, "source": "gfs+derived",
                              "description": "Pressure at field elevation (requires elevation_m)"},
-    "density_altitude":     {"units": "ft",  "response_key": "density_altitude_ft",
+    "density_altitude":     {"strategy": "gfs_derived", "units": "ft", "response_key": "density_altitude_ft",
                              "decimals": 0, "source": "gfs+derived",
                              "description": "Density altitude at field elevation (requires elevation_m)"},
 }
@@ -152,8 +146,9 @@ _RESPONSE_KEY_OVERRIDE: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 def _blend_response_key(blend_name: str, units_out: str) -> str:
-    if blend_name in GFS_VARIABLE_INFO:
-        return GFS_VARIABLE_INFO[blend_name]["response_key"]
+    rk = BLEND_RULES.get(blend_name, {}).get("response_key")
+    if rk:
+        return rk
     if blend_name in _RESPONSE_KEY_OVERRIDE:
         return _RESPONSE_KEY_OVERRIDE[blend_name]
     return _response_key(blend_name, units_out)
@@ -161,9 +156,9 @@ def _blend_response_key(blend_name: str, units_out: str) -> str:
 
 def _units_for(blend_name: str, state) -> str:
     """Look up units_out for a blend variable from the appropriate registry."""
-    if blend_name in GFS_VARIABLE_INFO:
-        return GFS_VARIABLE_INFO[blend_name]["units"]
     rule = BLEND_RULES[blend_name]
+    if "units" in rule:
+        return rule["units"]
     strategy = rule["strategy"]
     if strategy in ("ndfd_only", "ndfd_preferred"):
         v = state.ndfd_registry.get(rule.get("ndfd_var", blend_name))
@@ -277,7 +272,8 @@ def _merge_series(
 def _gfs_outputs(
     state, requested_gfs: list[str], unified_index: pd.DatetimeIndex,
     lat: float, lon: float, elevation_m: Optional[float], age_hours: int,
-    reference_runtime: Optional[str], t_f: pd.Series, td_f: pd.Series,
+    reference_runtime: Optional[str],
+    t_f: Optional[pd.Series], td_f: Optional[pd.Series],
 ) -> tuple[dict[str, np.ndarray], Optional[str]]:
     """
     Compute the requested GFS-backed arrays on *unified_index*.
@@ -313,7 +309,8 @@ def _gfs_outputs(
         if "model_terrain_height" in out:
             out["model_terrain_height"] = np.full(n, point.terrain_m)
 
-        if elevation_m is not None and ("station_pressure" in out or "density_altitude" in out):
+        if (elevation_m is not None and t_f is not None
+                and ("station_pressure" in out or "density_altitude" in out)):
             t_c  = f_to_c(t_f.to_numpy(dtype=float))
             td_c = np.minimum(f_to_c(td_f.to_numpy(dtype=float)), t_c)   # Td cannot exceed T
             sp = adjust_pressure_to_elevation(p, point.terrain_m, elevation_m, t_c, td_c)
@@ -545,6 +542,7 @@ def get_blend_forecast(
     }
 
     # Merge each requested variable
+    merged: dict[str, pd.Series] = {}      # reused by the GFS-derived block
     for blend_name in requested:
         rule     = BLEND_RULES[blend_name]
         strategy = rule["strategy"]
@@ -569,6 +567,7 @@ def get_blend_forecast(
         val_series, src_series = _merge_series(
             blend_name, rule, nbm_df, ndfd_df, unified_index
         )
+        merged[blend_name] = val_series
 
         units_out = _units_for(blend_name, state)
         resp_key  = _blend_response_key(blend_name, units_out)
@@ -581,8 +580,16 @@ def get_blend_forecast(
         response[f"{resp_key}_source"] = [s for s in src_series]
 
     if gfs_requested:
-        t_f  = _merge_series("temperature", BLEND_RULES["temperature"], nbm_df, ndfd_df, unified_index)[0]
-        td_f = _merge_series("dewpoint",    BLEND_RULES["dewpoint"],    nbm_df, ndfd_df, unified_index)[0]
+        # T/Td only matter for derived variables, which need elevation_m.
+        t_f = td_f = None
+        if elevation_m is not None and any(
+                BLEND_RULES[g]["strategy"] == "gfs_derived" for g in gfs_requested):
+            def _merged(name: str) -> pd.Series:
+                if name not in merged:
+                    merged[name] = _merge_series(name, BLEND_RULES[name], nbm_df, ndfd_df,
+                                                 unified_index)[0]
+                return merged[name]
+            t_f, td_f = _merged("temperature"), _merged("dewpoint")
         gfs_out, gfs_runtime = _gfs_outputs(
             state, gfs_requested, unified_index, actual_lat, actual_lon,
             elevation_m, age_hours, nbm_runtime or ndfd_runtime, t_f, td_f,
@@ -591,7 +598,7 @@ def get_blend_forecast(
         for blend_name in requested:          # preserve request order
             if blend_name not in gfs_out:
                 continue
-            info = GFS_VARIABLE_INFO[blend_name]
+            info = BLEND_RULES[blend_name]
             vals = [_round_val(v, info["decimals"]) for v in gfs_out[blend_name]]
             response[info["response_key"]] = vals
             response[f"{info['response_key']}_source"] = [

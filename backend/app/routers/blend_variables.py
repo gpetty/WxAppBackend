@@ -16,7 +16,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from .blend_models import BlendVariableInfo, BlendVariablesResponse
-from .blend_forecast import BLEND_RULES, GFS_VARIABLE_INFO
+from .blend_forecast import BLEND_RULES
 from .helpers import _suffix
 
 router = APIRouter()
@@ -40,13 +40,12 @@ def get_blend_variables(request: Request) -> BlendVariablesResponse:
     for blend_name, rule in BLEND_RULES.items():
         strategy = rule["strategy"]
 
-        if blend_name in GFS_VARIABLE_INFO:
-            info = GFS_VARIABLE_INFO[blend_name]
+        if "units" in rule:      # rule carries its own metadata (e.g. GFS variables)
             catalog[blend_name] = BlendVariableInfo(
-                units               = info["units"],
-                response_key_suffix = info["units"],
-                description         = info["description"],
-                sources             = info["source"].split("+"),
+                units               = rule["units"],
+                response_key_suffix = rule["units"],
+                description         = rule["description"],
+                sources             = rule["source"].split("+"),
                 merge_rule          = strategy,
             )
             continue

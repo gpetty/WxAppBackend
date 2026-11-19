@@ -59,3 +59,37 @@ def test_latest_complete_cycle():
     fs = FakeFS({d12: _names("12"), d18: _names("18", skip=231)})
     assert latest_complete_cycle(fs, now) == datetime(2026, 11, 18, 12)
     assert latest_complete_cycle(FakeFS({}), now) is None
+
+
+class _IdxFS:
+    """Fake S3: serves IDX for every .idx path, counts calls, optional transient failures."""
+    def __init__(self, fail_first=0):
+        self.calls, self.fail_first = 0, fail_first
+
+    def open(self, path, mode="rb"):
+        import io
+        self.calls += 1
+        if self.calls <= self.fail_first:
+            raise OSError("SlowDown")
+        return io.BytesIO(IDX.encode())
+
+    def cat_file(self, path, start=None, end=None):
+        return b"grib"
+
+
+def test_fetch_missing_field_fails_fast(monkeypatch):
+    from backend.app.ingest import gfs_ingest
+    monkeypatch.setattr(gfs_ingest.time, "sleep", lambda s: None)
+    fs = _IdxFS()
+    with pytest.raises(RuntimeError):
+        gfs_ingest._fetch_field(fs, datetime(2026, 11, 18, 12), 3, "NOPE", "surface")
+    assert fs.calls == 1                      # not retried
+
+
+def test_fetch_retries_transient_errors_with_backoff(monkeypatch):
+    from backend.app.ingest import gfs_ingest
+    sleeps = []
+    monkeypatch.setattr(gfs_ingest.time, "sleep", sleeps.append)
+    fs = _IdxFS(fail_first=2)
+    assert gfs_ingest._fetch_field(fs, datetime(2026, 11, 18, 12), 3, "PRES", "surface") == b"grib"
+    assert len(sleeps) == 2 and sleeps[1] > sleeps[0] > 0

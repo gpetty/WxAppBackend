@@ -59,3 +59,16 @@ def test_f_to_c():
 
 def test_gfs_steps():
     assert len(GFS_STEPS) == 93 and GFS_STEPS[0] == 0 and GFS_STEPS[-1] == 276
+
+
+def test_adjust_matches_isa_for_field_above_terrain():
+    # ISA column: 1013.25 hPa at 0 m; field at 1000 m with ISA T there (8.5 C), dry.
+    # ISA pressure at 1000 m is 898.75 hPa. Layer below the field is warmer than it.
+    out = float(adjust_pressure_to_elevation(np.array(1013.25), 0.0, 1000.0, 8.5, -80.0))
+    assert out == pytest.approx(898.75, abs=0.5)
+
+
+def test_adjust_matches_isa_for_field_below_terrain():
+    # Reverse: GFS terrain at 1000 m (898.75 hPa), field at sea level with ISA T 15 C.
+    out = float(adjust_pressure_to_elevation(np.array(898.75), 1000.0, 0.0, 15.0, -80.0))
+    assert out == pytest.approx(1013.25, abs=0.5)

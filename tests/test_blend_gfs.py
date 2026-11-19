@@ -166,3 +166,41 @@ def test_dewpoint_above_temperature_is_clamped(client):
     r = client.get(Q + "&vars=density_altitude&elevation_m=270").json()
     want = float(density_altitude_ft(np.array(980.0), np.array(26.667), np.array(26.667)))
     assert r["density_altitude_ft"][2] == pytest.approx(want, abs=2)
+
+
+def test_reload_survives_gfs_failure(client):
+    class Boom:
+        current_cycle_time = None
+        def reload(self):
+            raise ValueError("corrupt ring_state.json")
+
+    class Quiet:
+        current_cycle_time = "2026-01-01T12:00:00Z"
+        def reload(self):
+            return False
+
+    s = blend_main.app.state
+    s.nbm_store, s.ndfd_store, s.ndfd_lat_grid = Quiet(), Quiet(), np.zeros((2, 2))
+    s.gfs_store = Boom()
+    r = client.post("/admin/reload")
+    assert r.status_code == 200 and r.json()["gfs_changed"] is False
+
+
+def test_no_wasted_merges(client, monkeypatch):
+    calls = []
+    real = blend_forecast._merge_series
+    monkeypatch.setattr(blend_forecast, "_merge_series",
+                        lambda name, *a, **k: (calls.append(name), real(name, *a, **k))[1])
+    client.get(Q + "&vars=surface_pressure")
+    assert calls == []                                  # raw field needs no T/Td merge
+    client.get(Q + "&vars=density_altitude")            # no elevation_m → nothing derived
+    assert calls == []
+    client.get(Q + "&vars=temperature,density_altitude&elevation_m=270")
+    assert calls.count("temperature") == 1 and calls.count("dewpoint") == 1
+
+
+def test_every_gfs_rule_carries_its_metadata():
+    for name, rule in blend_forecast.BLEND_RULES.items():
+        if rule["strategy"] in ("gfs", "gfs_derived"):
+            for field in ("units", "response_key", "decimals", "source", "description"):
+                assert field in rule, (name, field)

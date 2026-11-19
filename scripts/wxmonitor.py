@@ -84,7 +84,9 @@ SERVICE_CONFIGS: dict[str, dict] = {
     "gfs": {
         "status_url":      "http://127.0.0.1:8004/status",
         "hc_uuid":         None,
-        "max_age_h":       14.0,       # 6-hourly cycles, posted ~5 h late
+        # 6 h cycle spacing + ~5 h posting lag + up to 3 h timer granularity
+        # ≈ 14 h in normal operation; 18 h leaves room for a late-posting cycle.
+        "max_age_h":       18.0,
         "runtime_field":   "gfs_runtime",
         "min_time_steps":  None,
         "label":           "GFS pressure",

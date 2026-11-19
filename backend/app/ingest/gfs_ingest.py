@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ from ._common import IngestLock, LockError, cycle_tag_in_ring_buffer, setup_logg
 log = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
+RETRY_BASE_SEC = 5.0     # backoff: 5 s, 10 s, ...
 LAST_STEP = GFS_STEPS[-1]
 
 
@@ -123,13 +125,23 @@ def latest_complete_cycle(fs, now: datetime) -> Optional[datetime]:
 def _fetch_field(fs, cycle: datetime, step: int, short: str, level: str) -> bytes:
     last: Optional[Exception] = None
     for attempt in range(MAX_RETRIES):
+        if attempt:
+            time.sleep(RETRY_BASE_SEC * 2 ** (attempt - 1))
         try:
             with fs.open(_key(cycle, step, ".idx"), "rb") as f:
                 entries = parse_idx(f.read().decode())
+        except Exception as exc:       # noqa: BLE001 — network/S3 errors are transient
+            last = exc
+            log.warning(f"f{step:03d} idx: attempt {attempt + 1} failed: {exc}")
+            continue
+        try:
             start, end = field_byte_range(entries, short, level)
+        except KeyError as exc:        # field absent from the file: retrying won't help
+            raise RuntimeError(f"{short}:{level} missing from f{step:03d} idx") from exc
+        try:
             stop = (end + 1) if end is not None else None
             return fs.cat_file(_key(cycle, step), start=start, end=stop)
-        except Exception as exc:       # noqa: BLE001 — retry any transient failure
+        except Exception as exc:       # noqa: BLE001
             last = exc
             log.warning(f"f{step:03d} {short}: attempt {attempt + 1} failed: {exc}")
     raise RuntimeError(f"Could not fetch {short} f{step:03d}: {last}")
@@ -173,7 +185,7 @@ def run_gfs_ingestion(workers: int = 6, force: bool = False, dry_run: bool = Fal
                 _fetch_field(fs, cycle, step, "PRES", "surface")))
             return step, vals / 100.0          # Pa → hPa
 
-        slot = store.begin_run()
+        slot = store.begin_run(tag)
         with ThreadPoolExecutor(max_workers=workers) as ex:
             for k, (step, hpa) in enumerate(ex.map(one, GFS_STEPS)):
                 store.write_slab(slot, k, hpa)

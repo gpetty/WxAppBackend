@@ -35,12 +35,13 @@ def adjust_pressure_to_elevation(p_gfs_hpa, z_gfs_m, z_field_m, t_c, td_c) -> np
     """
     Hydrostatically move GFS surface pressure from model terrain to field elevation.
 
-    Tv_mean is the 2 m virtual temperature corrected by half a standard lapse over
-    the height difference.
+    Tv_mean is the field's 2 m virtual temperature moved to the middle of the layer
+    between model terrain and field with a standard lapse: the layer is warmer than
+    the field when the field is above terrain (dz > 0), colder when below.
     """
     p = np.asarray(p_gfs_hpa, dtype=np.float64)
     dz = np.asarray(z_field_m, dtype=np.float64) - np.asarray(z_gfs_m, dtype=np.float64)
-    tv_mean = _virtual_temp_k(t_c, td_c, p) - 0.5 * LAPSE * dz
+    tv_mean = _virtual_temp_k(t_c, td_c, p) + 0.5 * LAPSE * dz
     return p * np.exp(-G * dz / (RD * tv_mean))
 
 
