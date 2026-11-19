@@ -147,6 +147,16 @@ The Blend API (`blend_main.py`, port 8004) reads both stores and merges response
 
 Every variable array in the blend response has a companion `_source` array (`"ndfd"` / `"nbm"` / `null`). Degraded mode: if one store is down, affected variables return all-null; the other source serves normally.
 
+### GFS pressure source (density altitude)
+
+NBM and NDFD carry **no pressure field** (verified 2026-11-18). A small pressure-only GFS source supplies it:
+
+- **Ingest** (`ingest/gfs_ingest.py`, `wxgfsingest.timer`, 3-hourly marks): newest GFS cycle with all 93 `.idx` files present (GFS posts out of order); byte-range download of `PRES:surface` for f000–f276 every 3 h (93 files, ~0.8 MB each) plus static `HGT:surface` from f000; crops to CONUS (20–55N, 225–300E); ~10 s per cycle.
+- **Store** (`store/gfs_store.py`, `/12TB2/GFS/slabs`): int16 slabs (0.1 hPa), 28 retained cycles, `terrain.npy`; bilinear point lookup (same weights for pressure and terrain), linear time interpolation to hourly.
+- **Blend variables:** `surface_pressure_hPa`, `model_terrain_height_m` (raw, no elevation needed) and `station_pressure_hPa`, `density_altitude_ft` (need the `elevation_m` query parameter; all-null without it). Frontends that know the field elevation can compute density altitude themselves from the raw fields plus blended temperature and dewpoint.
+- **Math** (`extraction/density_altitude.py`): hydrostatic adjustment from model terrain to field elevation using 2 m virtual temperature with a half-lapse correction; air density from p, T and vapor pressure (Magnus, Td clamped ≤ T); `DA = 145442.16·(1 − (ρ/1.225)^0.234969)` ft.
+- **Drift:** `age_hours` uses the newest GFS cycle at or before the chosen NBM (else NDFD) cycle time. Any GFS problem (no store, point off-grid, no cycle that old) yields nulls, never an error.
+
 **Note:** `thunderstorm_probability` (NBM) = general tstm; `thunderstorm_probability_severe` (NDFD) = total severe tstm. They are semantically different — never merged.
 
 ---

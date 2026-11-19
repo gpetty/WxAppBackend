@@ -1,0 +1,17 @@
+# /etc/systemd/system/wxmonitor@gfs.timer
+#
+# Install:
+#   sudo cp systemd/wxmonitor@gfs.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now wxmonitor@gfs.timer
+
+[Unit]
+Description=Weather Window health monitor — GFS pressure (every 20 min)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=20min
+Unit=wxmonitor@gfs.service
+
+[Install]
+WantedBy=timers.target

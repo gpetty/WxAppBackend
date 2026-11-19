@@ -32,9 +32,11 @@ from fastapi.responses import FileResponse
 
 from .config import SLAB_STORE_DIR, VARIABLES_YAML, REPO_ROOT
 from .config_ndfd import NDFD_SLAB_STORE_DIR, NDFD_VARIABLES_YAML
+from .config_gfs import GFS_SLAB_STORE_DIR
 from .registry import VariableRegistry
 from .store.nbm_store import NBMStore
 from .store.ndfd_store import NDFDStore
+from .store.gfs_store import GFSStore
 from .archive import archive_nbm_sweep, archive_ndfd_sweep
 from .routers import blend_forecast, blend_status, blend_variables
 
@@ -97,9 +99,28 @@ def _open_ndfd(app: FastAPI) -> None:
              f"lat/lon grid={'loaded' if lat_grid is not None else 'pending'}")
 
 
+def _open_gfs(app: FastAPI) -> None:
+    """Open (or re-open) the GFS pressure store into app.state (optional source)."""
+    app.state.gfs_store_dir = GFS_SLAB_STORE_DIR
+    if not (GFS_SLAB_STORE_DIR / "metadata.json").exists():
+        log.warning(f"GFS pressure store not found at {GFS_SLAB_STORE_DIR}. "
+                    f"Density altitude / surface pressure will be null.")
+        app.state.gfs_store = None
+        return
+    try:
+        store = GFSStore.open(GFS_SLAB_STORE_DIR)
+    except Exception as exc:  # noqa: BLE001 — GFS is optional; never block startup
+        log.warning(f"GFS store failed to open: {exc}")
+        app.state.gfs_store = None
+        return
+    app.state.gfs_store = store
+    log.info(f"GFS store opened — {store.n_runs_available} run(s) | is_ready={store.is_ready}")
+
+
 def _open_stores(app: FastAPI) -> None:
     _open_nbm(app)
     _open_ndfd(app)
+    _open_gfs(app)
     app.state.last_loaded = datetime.now(tz=timezone.utc)
 
 
@@ -204,8 +225,18 @@ def admin_reload(request: Request, background_tasks: BackgroundTasks):
                 state.ndfd_store.meta.load_grid(NDFD_SLAB_STORE_DIR)
             )
 
+    # Reload GFS (optional)
+    gfs_changed = False
+    if getattr(state, "gfs_store", None) is None:
+        if (GFS_SLAB_STORE_DIR / "metadata.json").exists():
+            _open_gfs(request.app)
+            gfs_changed = state.gfs_store is not None
+    else:
+        gfs_changed = state.gfs_store.reload()
+
     state.last_loaded = datetime.now(tz=timezone.utc)
-    log.info(f"Blend reload — NBM changed: {nbm_changed}, NDFD changed: {ndfd_changed}")
+    log.info(f"Blend reload — NBM changed: {nbm_changed}, NDFD changed: {ndfd_changed}, "
+             f"GFS changed: {gfs_changed}")
 
     if nbm_changed:
         background_tasks.add_task(archive_nbm_sweep, state)
@@ -216,7 +247,9 @@ def admin_reload(request: Request, background_tasks: BackgroundTasks):
         "status":       "ok",
         "nbm_changed":  nbm_changed,
         "ndfd_changed": ndfd_changed,
+        "gfs_changed":  gfs_changed,
         "nbm_cycle":    state.nbm_store.current_cycle_time  if state.nbm_store  else None,
         "ndfd_cycle":   state.ndfd_store.current_cycle_time if state.ndfd_store else None,
+        "gfs_cycle":    state.gfs_store.current_cycle_time  if state.gfs_store  else None,
         "last_loaded":  state.last_loaded.isoformat(),
     }

@@ -1,0 +1,22 @@
+# /etc/systemd/system/wxgfsingest.timer
+#
+# Weather Window GFS pressure ingestion — 3-hourly trigger
+#
+# GFS cycles (00/06/12/18Z) finish posting ~4-5 h late; running at the same
+# 3-hourly marks as the other ingests picks a cycle up within 3 h of it
+# becoming complete.  The ingest exits 0 with "nothing to do" otherwise.
+#
+# Install: sudo cp systemd/wxgfsingest.timer /etc/systemd/system/
+#          sudo systemctl daemon-reload
+#          sudo systemctl enable --now wxgfsingest.timer
+
+[Unit]
+Description=Weather Window GFS Pressure Ingestion — 3-hourly
+
+[Timer]
+OnCalendar=*-*-* 00,03,06,09,12,15,18,21:00:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

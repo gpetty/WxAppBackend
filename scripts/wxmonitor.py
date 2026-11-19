@@ -6,6 +6,7 @@ Checks one service per invocation:
     python scripts/wxmonitor.py nbm
     python scripts/wxmonitor.py ndfd
     python scripts/wxmonitor.py blend
+    python scripts/wxmonitor.py gfs
 
 For each service, checks:
   1. The FastAPI /status endpoint responds within timeout.
@@ -77,6 +78,17 @@ SERVICE_CONFIGS: dict[str, dict] = {
         "min_time_steps":  None,                       # no step count in /status
         "label":           "Blend API",
     },
+    # GFS pressure source (density altitude). Read from the blend /status.
+    # hc_uuid is None until a healthchecks.io check is created for it
+    # ("WxApp GFS"); with None the monitor still logs/emails but sends no ping.
+    "gfs": {
+        "status_url":      "http://127.0.0.1:8004/status",
+        "hc_uuid":         None,
+        "max_age_h":       14.0,       # 6-hourly cycles, posted ~5 h late
+        "runtime_field":   "gfs_runtime",
+        "min_time_steps":  None,
+        "label":           "GFS pressure",
+    },
 }
 
 STEPS_FIELD = "n_time_steps"
@@ -102,7 +114,9 @@ def _email(subject: str, body: str) -> None:
 
 
 def _ping(hc_uuid: str, path: str = "", message: str = "") -> None:
-    """POST to healthchecks.io; silently ignore network errors."""
+    """POST to healthchecks.io; silently ignore network errors. No-op without a UUID."""
+    if not hc_uuid:
+        return
     base = f"https://hc-ping.com/{hc_uuid}"
     url  = f"{base}/{path}".rstrip("/") if path else base
     try:
@@ -168,6 +182,8 @@ def duplicate_hc_uuids(configs: dict[str, dict]) -> dict[str, list[str]]:
     """
     by_uuid: dict[str, list[str]] = {}
     for service, cfg in configs.items():
+        if not cfg["hc_uuid"]:
+            continue
         by_uuid.setdefault(cfg["hc_uuid"], []).append(service)
     return {u: s for u, s in by_uuid.items() if len(s) > 1}
 

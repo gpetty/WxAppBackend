@@ -75,6 +75,8 @@ See ARCHITECTURE.md for full technical design. Summary:
 
 **Ingest module refactored (2026-05):** shared `_common.py` helpers (IngestLock, LockError, cycle_tag_in_ring_buffer, dump_manifest) extracted from both NBM and NDFD pipelines. Magic-number constants moved to `config.py`. Both CLIs now have unified `setup_logging()` and full error handling.
 
+**GFS pressure source (2026-11, branch `density-altitude`):** NBM/NDFD have no pressure field, so a pressure-only GFS source (`PRES:surface` + static `HGT:surface`, 3-hourly, byte-range from `noaa-gfs-bdp-pds`) feeds the blend API: raw `surface_pressure_hPa` / `model_terrain_height_m`, and `station_pressure_hPa` / `density_altitude_ft` when the request includes `elevation_m` (null otherwise). Code written and tested; **systemd units (`wxgfsingest`, `wxmonitor@gfs`) not yet installed on the server, `wxblendapi` not yet restarted.** `wxmonitor.py gfs` has `hc_uuid: None` until a healthchecks.io check is created. Design: `docs/superpowers/specs/2026-11-18-density-altitude-design.md`.
+
 **Next task:** Frontend development (React PWA). See ROADMAP.md Phase 4.
 
 ---
@@ -124,6 +126,9 @@ Do NOT use `ds.chunk()` (requires dask). Pass chunk sizes via the `encoding` par
 
 ### Single gunicorn worker per service
 `app.state` is per-process. Do not change to `-w N` without adding a shared-memory or sidecar store mechanism.
+
+### GFS pressure source
+GFS posts files out of order, so a cycle is "complete" only when all 93 needed `.idx` files exist (not just the last). Use `PRES:surface` + `HGT:surface` (GFS terrain), not SLP; the frontend supplies field elevation. GFS grid is 0–360 lon, rows north→south; the store flips to south→north.
 
 ### Ingest shared helpers (`_common.py`)
 `IngestLock`, `LockError`, `cycle_tag_in_ring_buffer`, `dump_manifest`, `read_manifest`, and `setup_logging` all live in `backend/app/ingest/_common.py`. Both NBM (`ingest.py`) and NDFD (`ndfd_ingest.py`) import from there. `LockError` and `read_manifest` are re-exported from `ingest.py` for `__main__.py` backward compatibility.

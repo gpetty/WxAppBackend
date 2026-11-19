@@ -1,0 +1,24 @@
+# /etc/systemd/system/wxgfsingest.service
+#
+# Weather Window GFS pressure ingestion (oneshot; triggered by wxgfsingest.timer)
+# Fetches only PRES:surface (+ static HGT:surface) for density altitude.
+# Install: sudo cp systemd/wxgfsingest.service /etc/systemd/system/
+#          sudo systemctl daemon-reload
+
+[Unit]
+Description=Weather Window GFS Pressure Ingestion
+After=network.target
+
+[Service]
+Type=oneshot
+User=gpetty
+WorkingDirectory=/home/gpetty/WxApp
+Environment=GFS_DATA_DIR=/12TB2/GFS
+Environment=AWS_NO_SIGN_REQUEST=yes
+ExecStart=/home/gpetty/WxApp/.venv/bin/python -m backend.app.ingest.gfs_ingest
+ExecStartPost=-/usr/bin/curl -s --max-time 30 -X POST http://127.0.0.1:8004/admin/reload
+StandardOutput=journal
+StandardError=journal
+MemoryHigh=4G
+MemoryMax=6G
+MemorySwapMax=0

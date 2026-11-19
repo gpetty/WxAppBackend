@@ -33,6 +33,10 @@ Strategy values:
   "nbm_only"        Always from NBM. NDFD has no equivalent.
   "ndfd_only"       Always from NDFD. NBM has no equivalent.
   "derived"         Computed from lat/lon/time; no store needed.
+  "gfs"             Raw GFS surface pressure / model terrain at the point (GFS store).
+  "gfs_derived"     Station pressure / density altitude from GFS pressure plus the
+                    merged temperature and dewpoint; requires the ``elevation_m``
+                    query parameter (all-null without it).
 
 Incompatible variables
 ----------------------
@@ -53,6 +57,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..extraction import query_forecast, find_nearest_grid_point
 from ..extraction.derived import compute_derived
+from ..extraction.density_altitude import (
+    adjust_pressure_to_elevation, density_altitude_ft, f_to_c,
+)
+from ..store.gfs_store import select_gfs_cycle_tag
 from .helpers import (
     _UNIT_SUFFIX, _DECIMAL_PLACES, _DEFAULT_DECIMALS,
     _response_key, _round_val, _parse_timestamp, _normalise_runtime,
@@ -108,6 +116,27 @@ BLEND_RULES: dict[str, dict] = {
     "snowfall":             {"strategy": "ndfd_only",       "ndfd_var": "snowfall",                                              "ndfd_h": 72},
     # Derived — computed from lat/lon/time; no store needed
     "sun_elevation":        {"strategy": "derived"},
+    # GFS pressure source (raw fields) and quantities derived from it
+    "surface_pressure":     {"strategy": "gfs"},
+    "model_terrain_height": {"strategy": "gfs"},
+    "station_pressure":     {"strategy": "gfs_derived"},
+    "density_altitude":     {"strategy": "gfs_derived"},
+}
+
+# Catalog / response metadata for the GFS-backed variables.
+GFS_VARIABLE_INFO: dict[str, dict] = {
+    "surface_pressure":     {"units": "hPa", "response_key": "surface_pressure_hPa",
+                             "decimals": 1, "source": "gfs",
+                             "description": "GFS surface pressure at GFS model terrain height"},
+    "model_terrain_height": {"units": "m",   "response_key": "model_terrain_height_m",
+                             "decimals": 0, "source": "gfs",
+                             "description": "GFS model terrain height at the point (constant in time)"},
+    "station_pressure":     {"units": "hPa", "response_key": "station_pressure_hPa",
+                             "decimals": 1, "source": "gfs+derived",
+                             "description": "Pressure at field elevation (requires elevation_m)"},
+    "density_altitude":     {"units": "ft",  "response_key": "density_altitude_ft",
+                             "decimals": 0, "source": "gfs+derived",
+                             "description": "Density altitude at field elevation (requires elevation_m)"},
 }
 
 # Response key overrides for incompatible thunderstorm variables.
@@ -123,6 +152,8 @@ _RESPONSE_KEY_OVERRIDE: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 def _blend_response_key(blend_name: str, units_out: str) -> str:
+    if blend_name in GFS_VARIABLE_INFO:
+        return GFS_VARIABLE_INFO[blend_name]["response_key"]
     if blend_name in _RESPONSE_KEY_OVERRIDE:
         return _RESPONSE_KEY_OVERRIDE[blend_name]
     return _response_key(blend_name, units_out)
@@ -130,6 +161,8 @@ def _blend_response_key(blend_name: str, units_out: str) -> str:
 
 def _units_for(blend_name: str, state) -> str:
     """Look up units_out for a blend variable from the appropriate registry."""
+    if blend_name in GFS_VARIABLE_INFO:
+        return GFS_VARIABLE_INFO[blend_name]["units"]
     rule = BLEND_RULES[blend_name]
     strategy = rule["strategy"]
     if strategy in ("ndfd_only", "ndfd_preferred"):
@@ -240,6 +273,59 @@ def _merge_series(
     )
 
 
+
+def _gfs_outputs(
+    state, requested_gfs: list[str], unified_index: pd.DatetimeIndex,
+    lat: float, lon: float, elevation_m: Optional[float], age_hours: int,
+    reference_runtime: Optional[str], t_f: pd.Series, td_f: pd.Series,
+) -> tuple[dict[str, np.ndarray], Optional[str]]:
+    """
+    Compute the requested GFS-backed arrays on *unified_index*.
+
+    Never raises: any failure (store absent, point outside grid, no cycle for the
+    requested age) yields all-NaN arrays and a log message.  Returns
+    (name → float array, gfs_runtime or None).
+    """
+    n = len(unified_index)
+    nan = lambda: np.full(n, np.nan)               # noqa: E731
+    out = {name: nan() for name in requested_gfs}
+    gfs = getattr(state, "gfs_store", None)
+    try:
+        if gfs is None or not gfs.is_ready:
+            log.warning("GFS store not ready — GFS variables returned as null")
+            return out, None
+
+        tag = None
+        if age_hours > 0:
+            if reference_runtime is None:
+                return out, None
+            tag = select_gfs_cycle_tag(gfs, pd.Timestamp(reference_runtime))
+            if tag is None:
+                log.info(f"No GFS cycle at or before {reference_runtime} — GFS variables null")
+                return out, None
+
+        point = gfs.get_point(lat, lon, tag)
+        runtime = _normalise_runtime(cycle_time_for_tag(gfs, tag))
+        p = point.pressure_on(unified_index)
+
+        if "surface_pressure" in out:
+            out["surface_pressure"] = p
+        if "model_terrain_height" in out:
+            out["model_terrain_height"] = np.full(n, point.terrain_m)
+
+        if elevation_m is not None and ("station_pressure" in out or "density_altitude" in out):
+            t_c  = f_to_c(t_f.to_numpy(dtype=float))
+            td_c = np.minimum(f_to_c(td_f.to_numpy(dtype=float)), t_c)   # Td cannot exceed T
+            sp = adjust_pressure_to_elevation(p, point.terrain_m, elevation_m, t_c, td_c)
+            if "station_pressure" in out:
+                out["station_pressure"] = sp
+            if "density_altitude" in out:
+                out["density_altitude"] = density_altitude_ft(sp, t_c, td_c)
+        return out, runtime
+    except Exception as exc:  # noqa: BLE001 — GFS must never break the request
+        log.warning(f"GFS lookup failed ({type(exc).__name__}: {exc}) — GFS variables null")
+        return {name: nan() for name in requested_gfs}, None
+
 # ---------------------------------------------------------------------------
 # Route
 # ---------------------------------------------------------------------------
@@ -255,6 +341,10 @@ def get_blend_forecast(
                                      description="Comma-separated blend variable names"),
     start:     Optional[str] = Query(None, description="Start time, ISO-8601 UTC (inclusive)"),
     end:       Optional[str] = Query(None, description="End time, ISO-8601 UTC (inclusive)"),
+    elevation_m: Optional[float] = Query(
+        None, ge=-500.0, le=9000.0,
+        description="Field elevation in metres. Required for station_pressure and "
+                    "density_altitude (both all-null when omitted)."),
     age_hours: int           = Query(0, ge=0,
                                      description="Drift: use cycles at least this many hours "
                                                  "older than current. 0 = current cycle."),
@@ -298,16 +388,27 @@ def get_blend_forecast(
     nbm_vars_needed:  set[str] = set()
     ndfd_vars_needed: set[str] = set()
     derived_needed:   list[str] = []
+    gfs_requested:    list[str] = []
 
     for blend_name in requested:
         rule     = BLEND_RULES[blend_name]
         strategy = rule["strategy"]
         if strategy == "derived":
             derived_needed.append(blend_name)
+        if strategy in ("gfs", "gfs_derived"):
+            gfs_requested.append(blend_name)
         if strategy in ("ndfd_preferred", "ndfd_only"):
             ndfd_vars_needed.add(rule.get("ndfd_var", blend_name))
         if strategy in ("ndfd_preferred", "nbm_only"):
             nbm_vars_needed.add(rule.get("nbm_var", blend_name))
+
+    # GFS variables need a time axis (temperature) and, for derived ones, dewpoint.
+    if gfs_requested:
+        for needed in (nbm_vars_needed, ndfd_vars_needed):
+            needed.add("temperature")
+        if any(BLEND_RULES[g]["strategy"] == "gfs_derived" for g in gfs_requested):
+            for needed in (nbm_vars_needed, ndfd_vars_needed):
+                needed.add("dewpoint")
 
     nbm_store  = state.nbm_store
     ndfd_store = state.ndfd_store
@@ -448,6 +549,9 @@ def get_blend_forecast(
         rule     = BLEND_RULES[blend_name]
         strategy = rule["strategy"]
 
+        if strategy in ("gfs", "gfs_derived"):
+            continue   # handled after the loop
+
         if strategy == "derived":
             # Compute sun_elevation on the unified time axis
             try:
@@ -475,6 +579,24 @@ def get_blend_forecast(
             for v in val_series
         ]
         response[f"{resp_key}_source"] = [s for s in src_series]
+
+    if gfs_requested:
+        t_f  = _merge_series("temperature", BLEND_RULES["temperature"], nbm_df, ndfd_df, unified_index)[0]
+        td_f = _merge_series("dewpoint",    BLEND_RULES["dewpoint"],    nbm_df, ndfd_df, unified_index)[0]
+        gfs_out, gfs_runtime = _gfs_outputs(
+            state, gfs_requested, unified_index, actual_lat, actual_lon,
+            elevation_m, age_hours, nbm_runtime or ndfd_runtime, t_f, td_f,
+        )
+        response["gfs_runtime"] = gfs_runtime
+        for blend_name in requested:          # preserve request order
+            if blend_name not in gfs_out:
+                continue
+            info = GFS_VARIABLE_INFO[blend_name]
+            vals = [_round_val(v, info["decimals"]) for v in gfs_out[blend_name]]
+            response[info["response_key"]] = vals
+            response[f"{info['response_key']}_source"] = [
+                info["source"] if v is not None else None for v in vals
+            ]
 
     if interpolated_series is not None:
         response["interpolated"] = [bool(v) for v in interpolated_series]

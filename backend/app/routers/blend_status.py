@@ -33,6 +33,9 @@ def get_blend_status(request: Request) -> BlendStatusResponse:
     nbm_ready  = nbm_store  is not None and nbm_store.is_ready
     ndfd_ready = ndfd_store is not None and ndfd_store.is_ready
 
+    gfs_store = getattr(state, "gfs_store", None)
+    gfs_ready = gfs_store is not None and gfs_store.is_ready
+
     return BlendStatusResponse(
         nbm_runtime           = nbm_store.current_cycle_time  if nbm_ready  else None,
         ndfd_runtime          = ndfd_store.current_cycle_time if ndfd_ready else None,
@@ -46,5 +49,9 @@ def get_blend_status(request: Request) -> BlendStatusResponse:
         ndfd_n_variables      = len(ndfd_store.variable_names) if ndfd_ready else 0,
         nbm_ready             = nbm_ready,
         ndfd_ready            = ndfd_ready,
+        gfs_runtime           = gfs_store.current_cycle_time if gfs_ready else None,
+        gfs_available_cycles  = (sorted(r["cycle_tag"] for r in gfs_store.available_runs)
+                                 if gfs_ready else []),
+        gfs_ready             = gfs_ready,
         last_loaded           = state.last_loaded,
     )

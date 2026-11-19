@@ -125,6 +125,8 @@ Returns the merged variable catalog with source and merge-rule annotations.
 
 Same query parameters as the individual APIs (`lat`, `lon`, `vars`, `start`, `end`, `age_hours`).
 
+Optional `elevation_m` (metres, −500…9000): field elevation. Required for `station_pressure` and `density_altitude`; without it those two return all-null arrays. `surface_pressure` and `model_terrain_height` (raw GFS surface pressure and GFS terrain height) never need it, so a client can compute density altitude itself. GFS-backed keys: `surface_pressure_hPa`, `model_terrain_height_m`, `station_pressure_hPa`, `density_altitude_ft` (sources `"gfs"` / `"gfs+derived"`); `gfs_runtime` appears only when one is requested.
+
 Variable names come from the blend catalog (see `/blend/variables`). Note the two thunderstorm fields:
 - `thunderstorm_probability` → NBM general tstm
 - `thunderstorm_probability_severe` → NDFD severe tstm

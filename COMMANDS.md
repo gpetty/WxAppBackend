@@ -9,6 +9,7 @@
 | `wxblendapi` | 8004 | Blend API (gunicorn) |
 | `wxingest` | — | NBM ingest (oneshot) |
 | `wxndfdingest` | — | NDFD ingest (oneshot) |
+| `wxgfsingest` | — | GFS pressure ingest (oneshot; density altitude) |
 | `wxmetaringest` | — | METAR archive (oneshot, hourly at :10) |
 
 ---
@@ -40,7 +41,11 @@ Triggers the full ingest pipeline (download + postprocess + API reload), same as
 ```bash
 sudo systemctl start wxingest        # NBM
 sudo systemctl start wxndfdingest    # NDFD
+sudo systemctl start wxgfsingest     # GFS surface pressure (exits quietly if cycle already ingested)
 sudo systemctl start wxmetaringest   # METAR archive (one pass)
+
+# GFS directly (no systemd), e.g. to test:
+GFS_DATA_DIR=/12TB2/GFS .venv/bin/python -m backend.app.ingest.gfs_ingest --dry-run -v
 ```
 
 Watch progress:

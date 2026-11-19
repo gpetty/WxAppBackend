@@ -31,6 +31,10 @@ class BlendStatusResponse(BaseModel):
     ndfd_n_variables:      int
     nbm_ready:             bool          = Field(description="NBM store has at least one run")
     ndfd_ready:            bool          = Field(description="NDFD store has at least one run")
+    gfs_runtime:           Optional[str] = Field(None, description="GFS pressure cycle time")
+    gfs_available_cycles:  list[str]     = Field(default_factory=list,
+                                                  description="GFS cycle tags in ring buffer")
+    gfs_ready:             bool          = Field(False, description="GFS pressure store has at least one run")
     last_loaded:           Optional[datetime] = None
 
 
