@@ -104,7 +104,17 @@ class GFSStore:
 
     # ------------------------------------------------------------------ write
     def begin_run(self) -> int:
-        return RingState.load(self._dir).next_slot(self.meta["n_runs"])
+        """
+        Reserve a slot. If it holds an older run, unpublish that run first, so a
+        failed ingest can't leave a half-overwritten slot labelled as the old cycle.
+        """
+        state = RingState.load(self._dir)
+        slot = state.next_slot(self.meta["n_runs"])
+        if state.run_by_slot(slot) is not None:
+            state.runs = [r for r in state.runs if r.slot != slot]
+            state.save(self._dir)
+            self._state = state
+        return slot
 
     def write_slab(self, slot: int, fxx_idx: int, pressure_hpa: np.ndarray) -> None:
         shape = (self.meta["idim"], self.meta["jdim"])

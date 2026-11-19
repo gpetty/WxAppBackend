@@ -140,7 +140,10 @@ def _oldest_runtime(status: dict, runtime_field) -> datetime:
     runtime_field may be a string (single field) or list of strings (blend).
     """
     if isinstance(runtime_field, str):
-        return _parse_runtime(status[runtime_field])
+        raw = status[runtime_field]
+        if not raw:
+            raise ValueError(f"{runtime_field} is null (store not ready?)")
+        return _parse_runtime(raw)
 
     # Multiple fields — return the oldest non-null value
     runtimes = []

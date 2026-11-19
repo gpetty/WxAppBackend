@@ -135,3 +135,9 @@ def test_duplicate_hc_uuids_reports_the_colliding_services():
 def test_duplicate_hc_uuids_empty_when_all_distinct():
     configs = {"a": {"hc_uuid": "x"}, "b": {"hc_uuid": "y"}}
     assert wxmonitor.duplicate_hc_uuids(configs) == {}
+
+
+def test_null_runtime_is_reported_not_crash():
+    # blend /status returns gfs_runtime: null until the GFS store has a run
+    msg = wxmonitor.check_freshness({"gfs_runtime": None}, "gfs_runtime", 14.0, NOW)
+    assert msg is not None and "runtime" in msg

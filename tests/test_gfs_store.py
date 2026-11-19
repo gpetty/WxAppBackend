@@ -102,3 +102,15 @@ def test_select_gfs_cycle_tag(tmp_path):
         commit(s, f"20260101_{h:02d}", f"2026-01-01T{h:02d}:00:00Z")
     assert select_gfs_cycle_tag(s, pd.Timestamp("2026-01-01T13:00Z")) == "20260101_12"
     assert select_gfs_cycle_tag(s, pd.Timestamp("2026-01-01T03:00Z")) is None
+
+
+def test_reused_slot_is_unpublished_before_overwrite(tmp_path):
+    # A full ring reuses the oldest slot. If the ingest then fails mid-write,
+    # that slot must not still be labelled as the old cycle (its files are mixed).
+    s = GFSStore.init(tmp_path, LAT, LON, n_runs=1, n_fxx=3)
+    s.write_terrain(np.zeros((5, 6), np.float32))
+    commit(s, "20260101_00", "2026-01-01T00:00:00Z")
+    slot = s.begin_run()                       # reuses slot 0; ingest "fails" here
+    s.write_slab(slot, 0, field() + 50)
+    other = GFSStore.open(tmp_path)
+    assert other.available_runs == []
