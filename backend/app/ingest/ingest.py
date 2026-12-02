@@ -88,7 +88,9 @@ def list_available_fxx(
     )
 
     try:
-        files = _S3FS.ls(bucket_path)
+        # refresh=True: s3fs caches listings with no expiry, so without it every
+        # polling pass would see the first pass's (possibly mid-upload) listing.
+        files = _S3FS.ls(bucket_path, refresh=True)
         fxx_list = []
         for f in files:
             m = pattern.search(f)
@@ -123,8 +125,10 @@ def list_available_fxx(
 
 # Lead-time cutoffs (forecast hours) for thinning the extended range.
 HOURLY_CUTOFF   = 36    # fxx ≤ this: keep every step (~1.5 days)
-THREE_HR_CUTOFF = 192   # this < fxx ≤ this: 3-hourly valid times (~8 days)
+THREE_HR_CUTOFF = 189   # HOURLY_CUTOFF < fxx ≤ this: 3-hourly valid times (~8 days)
                         # fxx > THREE_HR_CUTOFF: 6-hourly valid times (~11 days)
+                        # NOAA's sparse cycles switch to 6-hourly after f189; a
+                        # higher cutoff expects files that are never published.
 
 
 def thin_fxx(cycle_time: datetime, fxx_list: list[int]) -> list[int]:
@@ -145,8 +149,8 @@ def thin_fxx(cycle_time: datetime, fxx_list: list[int]) -> list[int]:
 
     Zone cutoffs:
         fxx ≤ 36         all steps retained (hourly, ~1.5 days)
-        37 ≤ fxx ≤ 192   target 3-hourly valid UTC times (~8 days)
-        fxx > 192        target 6-hourly valid UTC times (~11 days)
+        37 ≤ fxx ≤ 189   target 3-hourly valid UTC times (~8 days)
+        fxx > 189        target 6-hourly valid UTC times (~11 days)
     """
     def _thin_zone(zone: list[int], target_step: int) -> list[int]:
         if not zone:

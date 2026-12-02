@@ -94,6 +94,11 @@ Files f038+ do not exist on NOMADS — only on S3. All Herbie calls in the inges
 ### fxx schedule: starts at f038, not f037
 The 3-hourly segment begins at f038 (not f037 or f039). The 6-hourly segment begins at f194 (not f196). The cycle ends at f260 (not f262). Total: 99 files per cycle (36 + 51 + 12). See `nbm_forecast_hours()` in `ingest.py` for the authoritative implementation.
 
+The exact f-hours follow valid time and shift with the cycle hour. Sparse cycles are 3-hourly through f189 and 6-hourly after it, so `THREE_HR_CUTOFF` must not exceed 189: a higher value makes ingest wait 25 minutes for files NOAA never publishes.
+
+### s3fs caches directory listings
+`S3FileSystem.ls()` caches with no expiry. Any code that polls S3 for new files must pass `refresh=True` (2026-12-01 outage: a cached mid-upload listing committed an 86-step NBM cycle).
+
 ### Variable availability differs by fxx segment
 - `thunderstorm_probability` (tstm): present f001–f190, **absent f194+** (`fxx_cutoff: 190`)
 - `visibility` (vis): present f001–f076 (`fxx_cutoff: 76`)
