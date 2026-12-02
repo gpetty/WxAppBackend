@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 
+from .alerts import most_severe_first, source_alerts
 from .blend_models import BlendStatusResponse
 
 router = APIRouter()
@@ -54,4 +55,9 @@ def get_blend_status(request: Request) -> BlendStatusResponse:
                                  if gfs_ready else []),
         gfs_ready             = gfs_ready,
         last_loaded           = state.last_loaded,
+        alerts                = most_severe_first(
+            source_alerts("nbm",  nbm_store,  nbm_ready)
+            + source_alerts("ndfd", ndfd_store, ndfd_ready)
+            + source_alerts("gfs",  gfs_store,  gfs_ready)
+        ),
     )

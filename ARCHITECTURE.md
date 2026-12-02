@@ -119,6 +119,8 @@ Verified current behaviour — this is clean degradation, not corruption:
 
 If this is ever revisited, the fallback must be **labeled per time step** (e.g. `source: "nbm@20260923_17"`) so the client can exclude backfilled steps from drift comparison, and it must happen at **read time**, not ingest time — writing borrowed slabs into the ring buffer would make `n_fxx` misreport what was actually fetched and destroy the signal the health monitor's completeness check depends on.
 
+**User notification (2026-12-02):** blend `/forecast` and `/status` carry an `alerts` list (`nbm_incomplete`, `nbm_stale`, …) so the client can tell users about truncated, stale or missing sources. See BACKEND.md *Alerts*.
+
 **Frontend implication:** the timeline is variable-length and may end in a run of nulls. Do not hard-code an 11-day axis or assume every snapshot has the same number of steps.
 
 ---

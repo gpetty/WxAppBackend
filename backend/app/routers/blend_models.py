@@ -17,6 +17,14 @@ from pydantic import BaseModel, Field
 # /blend/status
 # ---------------------------------------------------------------------------
 
+class BlendAlert(BaseModel):
+    """A known data problem that the front end can show to users."""
+    code:     str = Field(description="Stable identifier, e.g. 'nbm_incomplete'")
+    severity: str = Field(description="error | warning | info")
+    source:   str = Field(description="nbm | ndfd | gfs")
+    message:  str = Field(description="Plain-English text suitable for display")
+
+
 class BlendStatusResponse(BaseModel):
     """Response body for GET /blend/status."""
     nbm_runtime:           Optional[str] = Field(None, description="NBM cycle issue time")
@@ -36,6 +44,8 @@ class BlendStatusResponse(BaseModel):
                                                   description="GFS cycle tags in ring buffer")
     gfs_ready:             bool          = Field(False, description="GFS pressure store has at least one run")
     last_loaded:           Optional[datetime] = None
+    alerts:                list[BlendAlert] = Field(
+        default_factory=list, description="Known data problems; empty when all is well")
 
 
 # ---------------------------------------------------------------------------

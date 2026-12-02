@@ -9,6 +9,7 @@ Response shape
 {
   "nbm_runtime":   "2026-03-14T12:00:00Z",
   "ndfd_runtime":  "2026-03-14T12:00:00Z",
+  "alerts":        [],   // known data problems, see alerts.py
   "latitude":      43.0731,
   "longitude":     -89.4068,
   "length":        264,
@@ -61,6 +62,7 @@ from ..extraction.density_altitude import (
     adjust_pressure_to_elevation, density_altitude_ft, f_to_c,
 )
 from ..store.gfs_store import select_gfs_cycle_tag
+from .alerts import most_severe_first, source_alerts
 from .helpers import (
     _UNIT_SUFFIX, _DECIMAL_PLACES, _DEFAULT_DECIMALS,
     _response_key, _round_val, _parse_timestamp, _normalise_runtime,
@@ -532,9 +534,18 @@ def get_blend_forecast(
     elif ndfd_df is not None and "interpolated" in ndfd_df.columns:
         interpolated_series = ndfd_df["interpolated"].reindex(unified_index).fillna(True)
 
+    # Only sources this request draws on; GFS is added below if requested.
+    current = age_hours == 0
+    alerts: list[dict[str, str]] = []
+    if nbm_vars_needed:
+        alerts += source_alerts("nbm", nbm_store, nbm_df is not None, nbm_cycle_tag, current)
+    if ndfd_vars_needed:
+        alerts += source_alerts("ndfd", ndfd_store, ndfd_df is not None, ndfd_cycle_tag, current)
+
     response: dict = {
         "nbm_runtime":  nbm_runtime,
         "ndfd_runtime": ndfd_runtime,
+        "alerts":       alerts,
         "latitude":     round(actual_lat, 4),
         "longitude":    round(actual_lon, 4),
         "length":       len(unified_index),
@@ -595,6 +606,12 @@ def get_blend_forecast(
             elevation_m, age_hours, nbm_runtime or ndfd_runtime, t_f, td_f,
         )
         response["gfs_runtime"] = gfs_runtime
+        gfs_store = getattr(state, "gfs_store", None)
+        gfs_ready = gfs_store is not None and gfs_store.is_ready
+        # A drift request may simply predate the retained GFS cycles, so a null
+        # runtime means a failed lookup only for the current forecast.
+        gfs_ok = gfs_ready and (gfs_runtime is not None or not current)
+        alerts += source_alerts("gfs", gfs_store, gfs_ok, check_age=current)
         for blend_name in requested:          # preserve request order
             if blend_name not in gfs_out:
                 continue
@@ -608,4 +625,5 @@ def get_blend_forecast(
     if interpolated_series is not None:
         response["interpolated"] = [bool(v) for v in interpolated_series]
 
+    response["alerts"] = most_severe_first(alerts)
     return response

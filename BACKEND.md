@@ -115,9 +115,12 @@ Returns the merged variable catalog with source and merge-rule annotations.
   "ndfd_n_variables":      14,
   "nbm_ready":             true,
   "ndfd_ready":            true,
-  "last_loaded":           "2026-03-14T12:05:23Z"
+  "last_loaded":           "2026-03-14T12:05:23Z",
+  "alerts":                []
 }
 ```
+
+`alerts` lists every known data problem (see *Alerts* below).
 
 ---
 
@@ -162,6 +165,29 @@ Variable names come from the blend catalog (see `/blend/variables`). Note the tw
 - Every variable array has a companion `{key}_source` array
 - Time axis extends to `max(nbm_end, ndfd_end)` — variables not available for that range are `null`
 - Degraded mode: if one store is down, affected variables return all-null; the other source serves normally
+- `alerts` lists known problems with the sources this request uses (see below)
+
+### Alerts
+
+`/blend/forecast` and `/blend/status` always include `alerts`, most severe first; `[]` means no known problem.
+
+```json
+"alerts": [{
+  "code": "nbm_incomplete",
+  "severity": "warning",
+  "source": "nbm",
+  "message": "The latest long-range forecast update is incomplete. Some hours may be missing or estimated."
+}]
+```
+
+| Code | Condition | Severity |
+|---|---|---|
+| `nbm_unavailable`, `ndfd_unavailable` | store not loaded, or its query failed | `error` |
+| `nbm_incomplete`, `ndfd_incomplete` | served cycle has < 90 (NBM) or < 50 (NDFD) steps | `warning` |
+| `nbm_stale`, `ndfd_stale` | current cycle > 6 h old | `warning` |
+| `gfs_unavailable`, `gfs_stale` | not available / > 18 h old | `info` |
+
+`/forecast` reports only sources the requested variables use; `/status` reports all three. Drift requests (`age_hours` > 0) never report `*_stale`, and judge completeness on the cycle served. Branch on `code`; `message` wording may change. When both NBM and NDFD are down, `/forecast` returns 503 with no `alerts`. Implementation: `backend/app/routers/alerts.py`; limits mirror `scripts/wxmonitor.py`.
 
 ---
 
